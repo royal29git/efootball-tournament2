@@ -167,6 +167,7 @@
           <p class="hint" id="host-hint"></p>
         </div>
         <div class="button-row"><button class="primary full" id="draw-button" type="button">📅 Start tournament (host only)</button></div>
+        <div class="button-row"><button class="secondary full" id="pause-button" type="button">⏸ Pause tournament (host only)</button></div>
         <div class="button-row"><button class="quiet full" id="reset-button" type="button">Reset bracket</button></div>
         <div class="notice" id="notice" role="status" aria-live="polite"></div>
         <p class="hint">Starting creates a fixed, balanced round-robin with matchdays spaced across the first four weeks. Each player meets every other player once and nothing is shuffled: the fixtures follow the order of the names in the list, so the same list always gives the same matches. The knockout (week 5) stays empty until all league fixtures are settled.</p>
@@ -221,7 +222,7 @@
   const TOTAL_DAYS = 35, LEAGUE_DAYS = 28, KO_RANGES = [[29,31],[32,33],[34,35]];
   const DEFAULT_PLAYERS = ['Lafleur','jabir','prince','Mr legebere','Mr barry','Dayo','David','Avid','Niyi','Micheal','SOD'];
   const $ = id => document.getElementById(id);
-  let state = { players:[...DEFAULT_PLAYERS], schedule:null, results:{}, knockoutResults:{}, startedAt:null };
+  let state = { players:[...DEFAULT_PLAYERS], schedule:null, results:{}, knockoutResults:{}, startedAt:null, pausedAt:null };
 
   function cleanNames(names) {
     const seen = new Set();
@@ -248,6 +249,7 @@
         state.results=s.results||{};
         state.knockoutResults=s.knockoutResults||{};
         state.startedAt=Number.isFinite(s.startedAt)?s.startedAt:null;
+        state.pausedAt=state.startedAt&&Number.isFinite(s.pausedAt)?s.pausedAt:null;
       }
     } catch(_) {}
   }
@@ -339,8 +341,9 @@
     return `<article class="match"><div class="match-top"><span class="match-label">${esc(roundName||'Fixture')}</span><span class="status ${done?'done':''}">${status}</span></div>${line(m.a,'a')}<div class="divider"></div>${line(m.b,'b')}${form}${forfeitNote}${extra}</article>`;
   }
   let shownDay=null;
+  const nowT=()=>state.pausedAt||Date.now(); // the tournament clock stands still while paused
   function currentDay() {
-    return state.startedAt?Math.min(TOTAL_DAYS,Math.floor((Date.now()-state.startedAt)/86400000)+1):1;
+    return state.startedAt?Math.min(TOTAL_DAYS,Math.floor((nowT()-state.startedAt)/86400000)+1):1;
   }
   function renderMatchdays() {
     const root=$('matchdays'); root.innerHTML='';
@@ -416,47 +419,51 @@
   function updateClock() {
     if(state.schedule&&currentDay()!==shownDay) renderMatchdays();
     if(!state.startedAt){$('tournament-clock').innerHTML='The whole tournament lasts <strong>5 weeks</strong> from the start: league on Days 1–28, quarter-finals on Days 29–31, semi-finals on Days 32–33 and the final on Days 34–35.';return;}
-    const end=state.startedAt+TOTAL_DAYS*86400000, left=end-Date.now();
+    const end=state.startedAt+TOTAL_DAYS*86400000, left=end-nowT();
     if(left<=0)$('tournament-clock').innerHTML='<strong>⏰ Five-week deadline reached.</strong> Settle any remaining fixtures by confirming a forfeit for the absent player.';
     else {
-      const day=Math.min(TOTAL_DAYS,Math.floor((Date.now()-state.startedAt)/86400000)+1);
+      const day=currentDay();
       const phase=day<=LEAGUE_DAYS?'league stage':day<=KO_RANGES[0][1]?'quarter-finals':day<=KO_RANGES[1][1]?'semi-finals':'final';
       const d=Math.floor(left/86400000),h=Math.floor(left%86400000/3600000),m=Math.floor(left%3600000/60000);
-      $('tournament-clock').innerHTML=`<strong>5-week tournament:</strong> ${d}d ${h}h ${m}m remaining · Week ${Math.ceil(day/7)} · Day ${day} of ${TOTAL_DAYS} (${phase}).`;
+      $('tournament-clock').innerHTML=`${state.pausedAt?'<strong>⏸ Tournament paused</strong> — the clock is frozen and scores are locked until the host resumes. ':''}<strong>5-week tournament:</strong> ${d}d ${h}h ${m}m remaining · Week ${Math.ceil(day/7)} · Day ${day} of ${TOTAL_DAYS} (${phase}).`;
     }
   }
   function syncPlayersInput() { $('players-input').value=state.players.join('\n'); }
   function render() {
     $('player-count').textContent=state.players.length;
     $('roster-caption').textContent=`${state.players.length} entrants`;
+    $('pause-button').textContent=state.pausedAt?'▶ Resume tournament (host only)':'⏸ Pause tournament (host only)';
     renderMatchdays(); renderKnockout(); renderStandings(); renderResults(); updateClock();
     const played=Object.keys(state.results).length;
     $('played-count').textContent=played;
     $('remaining-count').textContent=Math.max(0,(state.schedule||[]).reduce((n,d)=>n+d.fixtures.length,0)-played);
-    $('tournament-status').textContent=!state.schedule?'Not started':allGroupDone()?'Knockout stage':played?'In play':'Ready';
+    $('tournament-status').textContent=!state.schedule?'Not started':state.pausedAt?'Paused':allGroupDone()?'Knockout stage':played?'In play':'Ready';
     $('bracket-caption').textContent=state.schedule?`${state.players.length} players · ${state.schedule.length} league days · ${played} league fixtures completed.`:'Save your player list, then start the tournament.';
   }
   function savePlayers() {
     const names=cleanNames($('players-input').value.split(/\r?\n/));
     if(names.length<2){$('notice').textContent='Add at least two different players.';return;}
     if(state.schedule&&!confirm('Changing the player list clears the schedule and all results. Continue?'))return;
-    state={players:names,schedule:null,results:{},knockoutResults:{},startedAt:null};persist();syncPlayersInput();render();
+    state={players:names,schedule:null,results:{},knockoutResults:{},startedAt:null,pausedAt:null};persist();syncPlayersInput();render();
     $('notice').textContent=`${names.length} players saved.`;
   }
   function drawTournament() {
     const names=cleanNames($('players-input').value.split(/\r?\n/));
     if(names.length<2){$('notice').textContent='Add at least two different players before starting.';return;}
     if(state.schedule&&!confirm('Create a new schedule? This clears all current results.'))return;
-    state={players:names,schedule:makeSchedule(names),results:{},knockoutResults:{},startedAt:Date.now()};
+    state={players:names,schedule:makeSchedule(names),results:{},knockoutResults:{},startedAt:Date.now(),pausedAt:null};
     persist();syncPlayersInput();render();$('notice').textContent='Five-week schedule created: league on Days 1–28, knockout in week 5. The knockout stays empty until every league fixture is settled.';
   }
   function resetBracket() {
     if(!state.schedule){$('notice').textContent='There is no schedule to reset yet.';return;}
     if(!confirm('Reset the schedule and remove all results? Your player list will be kept.'))return;
-    state.schedule=null;state.results={};state.knockoutResults={};state.startedAt=null;persist();render();
+    state.schedule=null;state.results={};state.knockoutResults={};state.startedAt=null;state.pausedAt=null;persist();render();
     $('notice').textContent='Schedule reset. Your player list is still saved.';
   }
   function handleSubmit(event) {
+    if(state.pausedAt&&event.target.closest('.forfeit-form, .score-form')){
+      event.preventDefault();$('notice').textContent='The tournament is paused. The host must resume it before scores or forfeits can be entered.';return;
+    }
     const ff=event.target.closest('.forfeit-form');
     if(ff) {
       event.preventDefault();
@@ -503,7 +510,7 @@
     $('host-set').textContent=hostHash?'Change passcode':'Set passcode';
     $('host-pass').placeholder=hostHash?'Enter host passcode':'Choose a passcode (4+ characters)';
     $('host-hint').textContent=hostHash
-      ?'Enter the host passcode, then press Start tournament or Reset. Without it, the start button stays locked.'
+      ?'Enter the host passcode, then press Start tournament, Pause or Reset. Without it, the start button stays locked.'
       :'No passcode yet. Choose one and press Set passcode. Until then the start button is locked.';
   }
   async function checkHost() {
@@ -527,6 +534,18 @@
     $('host-pass').value=''; updateHostUI();
   }
   async function onDraw()  { if(!(await checkHost()))return; $('host-pass').value=''; drawTournament(); }
+  async function onPause() {
+    if(!state.schedule){$('notice').textContent='Start the tournament before pausing it.';return;}
+    if(!(await checkHost()))return; $('host-pass').value='';
+    if(state.pausedAt) {
+      state.startedAt+=Date.now()-state.pausedAt; state.pausedAt=null; // shift the start so no time is lost
+      $('notice').textContent='Tournament resumed. The clock is running again.';
+    } else {
+      state.pausedAt=Date.now();
+      $('notice').textContent='Tournament paused. The clock is frozen and no new matchdays will unlock.';
+    }
+    persist(); render();
+  }
   async function onReset() { if(!(await checkHost()))return; $('host-pass').value=''; resetBracket(); }
   async function onSavePlayers() {
     // Saving a new list wipes a drawn schedule, so that part needs the passcode too.
@@ -537,6 +556,7 @@
   $('save-players').addEventListener('click',onSavePlayers);
   $('draw-button').addEventListener('click',onDraw);
   $('reset-button').addEventListener('click',onReset);
+  $('pause-button').addEventListener('click',onPause);
   $('host-set').addEventListener('click',setHostPass);
   $('knockout-rounds').addEventListener('input',e=>{
     const f=e.target.closest('.score-form'), wrap=f&&f.querySelector('.penalty-wrap'); if(!wrap)return;
